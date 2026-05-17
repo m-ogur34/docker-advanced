@@ -803,3 +803,34 @@ docker-advanced/
 | PostgreSQL | 16 Alpine | İlişkisel veritabanı |
 | Redis | 7 Alpine | In-memory önbellek |
 | Eclipse Temurin | 21 JRE Alpine | JVM |
+
+---
+
+## Mülakat Soruları
+
+**Q: Docker container ile VM farkı nedir?**
+A: VM: Her VM kendi işletim sistemi kernel'ını çalıştırır (GB boyutunda). Hypervisor (VMware, VirtualBox) host OS üzerinde çalışır. Başlatma süresi dakikalar. Container: Host OS kernel'ını paylaşır, sadece uygulama + bağımlılıkları izole eder (MB boyutunda). Docker Engine üzerinde çalışır. Başlatma süresi saniyeler. Container daha hafif, hızlı, taşınabilir. VM daha güçlü izolasyon (farklı OS çalıştırabilir). Production'da genellikle container içinde uygulama, VM üzerinde Kubernetes.
+
+**Q: Multi-stage build neden önemlidir?**
+A: Tek aşamalı build: JDK (400MB+) + Maven + kaynak kod + jar → final image büyük, güvenlik açığı riski. Multi-stage: Stage 1 (builder): JDK + Maven → jar derle. Stage 2 (runtime): sadece JRE + jar kopyala. Final image: JDK yok, Maven yok, kaynak kod yok → 100-150MB, minimal attack surface. `FROM eclipse-temurin:21-jdk AS builder` → `FROM eclipse-temurin:21-jre-alpine` — sadece jar kopyalanır. Production image'ı küçük ve güvenli.
+
+**Q: Docker layer caching nasıl çalışır ve neden önemlidir?**
+A: Her Dockerfile direktifi bir layer oluşturur. Layer değişmediyse cache'den kullanılır. `COPY pom.xml .` → `RUN mvn dependency:go-offline` — bağımlılıklar ayrı layer'da. pom.xml değişmediğinde Maven bağımlılıkları indirilmez (cache hit). `COPY src .` → kaynak kod değişince sadece bu layer + sonrası yeniden oluşturulur. Yanlış sıra: `COPY . .` → `RUN mvn package` — bir dosya değişse tüm mvn tekrar çalışır. Doğru sıra: az değişen önce, çok değişen sonra.
+
+**Q: Spring Boot layered jar nedir?**
+A: Spring Boot 2.3+ ile `spring-boot-maven-plugin` layered jar üretir. Jar içi katmanlar: dependencies (nadiren değişir) → spring-boot-loader → snapshot-dependencies → application (sık değişir). `COPY --from=builder /app/layers/dependencies/ ./` → her katman ayrı Docker layer. application katmanı değişince diğerleri cache'den → build hızlanır, registry'e push azalır. `java -Djarmode=layertools -jar app.jar extract` ile katmanları çıkar.
+
+**Q: Docker network türleri nelerdir?**
+A: bridge (default): Container'lar aynı ağda birbirini isimle bulabilir (`db`, `redis`). Dış dünyaya NAT. En yaygın. host: Container, host ağını doğrudan kullanır. Port mapping gerekmez ama izolasyon yok. overlay: Swarm/Kubernetes'te farklı host'lardaki container'ları birleştirir. none: Ağ yoktur, tamamen izole. Compose'da `networks:` tanımlamayla: `app-network` — sadece bu ağdaki container'lar birbirini görür. Güvenlik için servisler farklı ağlarda izole edilebilir.
+
+**Q: HEALTHCHECK direktifi neden önemlidir?**
+A: Docker, container çalışıyor ama uygulama hazır olmayabilir (DB bağlantısı bekleniyor). HEALTHCHECK: `/actuator/health` endpoint'ini periyodik kontrol eder. `healthy` / `unhealthy` durumu. Kubernetes readiness probe ile benzer amaç. Docker Compose `depends_on: condition: service_healthy` — DB healthy olana kadar app başlamaz. Olmadan: `depends_on: db` — sadece container başladığını bekler, DB gerçekten hazır değilse app crash olur → restart döngüsü.
+
+**Q: Non-root user neden Dockerfile'da zorunludur?**
+A: Container root olarak çalışırsa: Uygulama exploiti ile container'a sızan saldırgan root yetkisine sahip olur. Volume mount ile host dosya sistemi erişimi. `USER appuser` ile minimal yetki. Dockerfile: `RUN groupadd -r appgroup && useradd -r -g appgroup appuser` → `USER appuser`. Production best practice: `--read-only` flag ile dosya sistemi salt okunur, sadece gerekli volume'lar yazılabilir. `securityContext.runAsNonRoot: true` Kubernetes'te zorunlu olabilir.
+
+**Q: Docker volume ile bind mount farkı nedir?**
+A: Volume: Docker yönetir (`/var/lib/docker/volumes/`), taşınabilir, backup kolay. `docker volume create pgdata` → `volumes: pgdata: {}`. Bind mount: Host dizinini container'a bağlar. Geliştirmede hot-reload için: `./src:/app/src`. Production'da volume tercih edilir (taşınabilir, Docker kontrollü). `docker volume inspect pgdata` → nerede saklandığını gösterir. Volume backup: `docker run --rm -v pgdata:/data -v $(pwd):/backup alpine tar czf /backup/pgdata.tar.gz /data`.
+
+**Q: Nginx reverse proxy neden kullanılır?**
+A: Spring Boot doğrudan 8080'de dinlenebilir. Neden Nginx? SSL termination: HTTPS → HTTP dönüşümü Nginx'te, app HTTP konuşur. Static dosya serving: CSS/JS/images Nginx'ten hızlı. Load balancing: 2 app container → round-robin dağıtım. Rate limiting: `limit_req_zone`. Caching: statik yanıtlar cache'lenebilir. Gzip compression. Security headers. `proxy_pass http://app:8080` — container ismi DNS çözümler. Upstream group ile load balancing: `upstream backend { server app1:8080; server app2:8080; }`.
